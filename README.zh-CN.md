@@ -43,7 +43,7 @@ chmod +x scripts/build_pkg.sh packaging/postinstall
 ```
 
 产物：
-- `dist/rustpm-0.1.0-unsigned.pkg`
+- `dist/rustpm-0.2.0-unsigned.pkg`
 
 方案 B：安装预构建 pkg
 
@@ -52,7 +52,7 @@ chmod +x scripts/build_pkg.sh packaging/postinstall
 安装命令：
 
 ```bash
-sudo installer -pkg dist/rustpm-0.1.0-unsigned.pkg -target /
+sudo installer -pkg dist/rustpm-0.2.0-unsigned.pkg -target /
 ```
 
 安装默认行为：
@@ -77,17 +77,17 @@ MSI 安装（推荐）：
 # 构建 MSI（需要 WiX Toolset）
 .\scripts\build_msi.ps1
 
-# 双击 dist\rustpm-0.1.0-x64.msi 即可安装
+# 双击 dist\rustpm-0.2.0-x64.msi 即可安装
 # Windows 会自动弹出 UAC 提权窗口。
 
 # 或命令行（必须在管理员 PowerShell 中运行）：
-msiexec /i dist\rustpm-0.1.0-x64.msi
+msiexec /i dist\rustpm-0.2.0-x64.msi
 
 # 静默安装（必须在管理员 PowerShell 中运行）：
-msiexec /i dist\rustpm-0.1.0-x64.msi /quiet
+msiexec /i dist\rustpm-0.2.0-x64.msi /quiet
 
 # 卸载：
-msiexec /x dist\rustpm-0.1.0-x64.msi
+msiexec /x dist\rustpm-0.2.0-x64.msi
 ```
 
 从源码构建（手动注册服务）：
@@ -176,7 +176,7 @@ socket = /usr/local/var/run/rustpm/rustpmd.sock
 privd_socket = /usr/local/var/run/rustpm/rustpm-privd.sock
 
 [web]
-enabled = true
+enabled = false
 bind = 127.0.0.1
 port = 18765
 expose = false
@@ -191,6 +191,8 @@ service_start_delay_secs = 30
 service_start_spin_interval_secs = 1
 ```
 
+Windows 安装模板默认关闭 `[web]`（`enabled = false`）。如需启用，请修改 `password_hash`、将 `enabled` 设为 `true` 并重启 `rustpm` 服务（模板默认密码为 `password`，生产环境请立即修改）。
+
 Web 默认开启，默认密码为 `password`（生产环境建议立即修改）。
 详细安全与 API 行为请查看：[docs/security-api.zh-CN.md](docs/security-api.zh-CN.md)。
 
@@ -201,7 +203,7 @@ Web 默认开启，默认密码为 `password`（生产环境建议立即修改�
 默认位置：
 - 守护配置：`C:\Program Files\rustpm\config\rustpmd.conf`
 - 服务配置：`C:\Program Files\rustpm\config\programs.d\`
-- 日志目录：`C:\Program Files\rustpm\logs\`
+- 日志目录：`C:\ProgramData\rustpm\logs\`
 - IPC 管道：`\\.\pipe\rustpmd`
 - Privd 管道：`\\.\pipe\rustpm-privd`
 
@@ -211,15 +213,14 @@ Web 默认开启，默认密码为 `password`（生产环境建议立即修改�
 [program:example]
 directory = C:\Users\admin\example
 command = C:\Users\admin\example\bin\example.exe -c C:\Users\admin\example\config.ini
-user = Administrator
 privilege = elevated
 startsecs = 3
 autorestart = true
 redirect_stderr = true
 stdout_logfile_maxbytes = 50MB
 stdout_logfile_backups = 10
-stdout_logfile = C:\Program Files\rustpm\logs\%(program_name)s.log
-stderr_logfile = C:\Program Files\rustpm\logs\%(program_name)s-error.log
+stdout_logfile = C:\ProgramData\rustpm\logs\%(program_name)s.log
+stderr_logfile = C:\ProgramData\rustpm\logs\%(program_name)s-error.log
 ```
 
 如果 Windows 的命令路径或参数里包含空格（例如 `C:\Program Files\...`），
@@ -234,8 +235,8 @@ command = "C:/Program Files/My Service/myservice.exe" --config "C:/Program Files
 - `directory`
 - `command`
 - `user`：
-  - `Administrator` 等价于 `privilege=elevated`
-  - `privilege=normal` 时可指定非管理员本地账户
+  - `Administrator`、`SYSTEM` 或 `LocalSystem` 等价于 `privilege=elevated`（`privilege=elevated` 时可省略 `user`，默认以 `LocalSystem` 运行）
+  - `privilege=normal` 时在 Windows 下仅支持 `LocalService` 或 `NetworkService`（SCM 下未指定时默认降权为 `LocalService`，不支持无凭据指定任意本地普通账户）
 - `privilege`（`normal` 或 `elevated`）
 - `startsecs`
 - `autorestart`
@@ -253,7 +254,7 @@ socket = \\.\pipe\rustpmd
 privd_socket = \\.\pipe\rustpm-privd
 
 [web]
-enabled = true
+enabled = false
 bind = 127.0.0.1
 port = 18765
 expose = false
@@ -267,6 +268,8 @@ failure_threshold = 3
 service_start_delay_secs = 30
 service_start_spin_interval_secs = 1
 ```
+
+Windows 安装模板默认关闭 `[web]`（`enabled = false`）。如需启用，请修改 `password_hash`、将 `enabled` 设为 `true` 并重启 `rustpm` 服务（模板默认密码为 `password`，生产环境请立即修改）。
 
 默认密码为 `password`（生产环境建议立即修改）。
 

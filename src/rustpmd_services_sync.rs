@@ -35,7 +35,6 @@ pub(super) async fn sync_services_from_config_impl(
                 if svc.privilege != PrivilegeMode::Elevated {
                     continue;
                 }
-                svc.privilege = PrivilegeMode::Normal;
             }
         }
         desired_managed.insert(svc.name.clone());
@@ -187,7 +186,6 @@ pub(super) async fn reload_single_service_from_file_impl(
                 if entry.service.privilege != PrivilegeMode::Elevated {
                     continue;
                 }
-                entry.service.privilege = PrivilegeMode::Normal;
             }
         }
         managed_services.push(entry.service);

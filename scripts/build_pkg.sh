@@ -7,12 +7,19 @@ OUT_DIR="$ROOT_DIR/dist"
 STAGE_DIR="$ROOT_DIR/target/pkg-root"
 SCRIPTS_DIR="$ROOT_DIR/packaging"
 BUILD_SCRIPT="$ROOT_DIR/scripts/cargo-local.sh"
-VERSION="${VERSION:-0.1.0}"
+if [ -z "${VERSION:-}" ]; then
+  VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
+fi
+VERSION="${VERSION:-0.2.0}"
 ID="club.motofans.rustpm"
 PKG_PATH="$OUT_DIR/rustpm-${VERSION}-unsigned.pkg"
 
 # Always rebuild release binaries before packaging to avoid stale artifacts.
-"$BUILD_SCRIPT" build --release --quiet
+if [ "${CI:-}" = "true" ]; then
+  cargo build --release --quiet
+else
+  "$BUILD_SCRIPT" build --release --quiet
+fi
 
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/usr/local/lib/rustpm"

@@ -24,7 +24,7 @@ $RepoRoot = Resolve-Path (Split-Path -Parent $PSScriptRoot)
 
 # ---- Version ----
 $version = (Get-Content "$RepoRoot\Cargo.toml" | Select-String '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
-if (-not $version) { $version = "0.1.0" }
+if (-not $version) { $version = "0.2.0" }
 Write-Host "Version: $version"
 
 # ---- Build Rust binaries ----
@@ -85,7 +85,7 @@ $msiFile = Join-Path $distDir "rustpm-$version-x64.msi"
 Write-Host "Building MSI..."
 Push-Location "$RepoRoot\wix"
 try {
-    & $wixExe build main.wxs -arch x64 -o $msiFile 2>&1
+    & $wixExe build main.wxs -arch x64 -ext WixToolset.Util.wixext -d "Version=$version" -o $msiFile 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "wix build failed (exit code $LASTEXITCODE)"
     }

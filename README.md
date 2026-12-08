@@ -41,7 +41,7 @@ chmod +x scripts/build_pkg.sh packaging/postinstall
 ```
 
 Generated package:
-- `dist/rustpm-0.1.0-unsigned.pkg`
+- `dist/rustpm-0.2.0-unsigned.pkg`
 
 Option B: install a prebuilt pkg
 
@@ -50,7 +50,7 @@ If you already have a prebuilt pkg (from CI/artifacts or from another machine), 
 Install:
 
 ```bash
-sudo installer -pkg dist/rustpm-0.1.0-unsigned.pkg -target /
+sudo installer -pkg dist/rustpm-0.2.0-unsigned.pkg -target /
 ```
 
 Installer defaults:
@@ -75,17 +75,17 @@ Install from MSI (recommended):
 # Build MSI (requires WiX Toolset)
 .\scripts\build_msi.ps1
 
-# Double-click dist\rustpm-0.1.0-x64.msi to install
+# Double-click dist\rustpm-0.2.0-x64.msi to install
 # Windows will show UAC elevation prompt automatically.
 
 # Or command-line (must run from elevated/admin PowerShell):
-msiexec /i dist\rustpm-0.1.0-x64.msi
+msiexec /i dist\rustpm-0.2.0-x64.msi
 
 # Silent install (must run from elevated/admin PowerShell):
-msiexec /i dist\rustpm-0.1.0-x64.msi /quiet
+msiexec /i dist\rustpm-0.2.0-x64.msi /quiet
 
 # Uninstall:
-msiexec /x dist\rustpm-0.1.0-x64.msi
+msiexec /x dist\rustpm-0.2.0-x64.msi
 ```
 
 Build from source (with manual service registration):
@@ -199,7 +199,7 @@ Detailed security and API behavior: [docs/security-api.md](docs/security-api.md)
 Default locations:
 - Daemon config: `C:\Program Files\rustpm\config\rustpmd.conf`
 - Programs config: `C:\Program Files\rustpm\config\programs.d\`
-- Logs: `C:\Program Files\rustpm\logs\`
+- Logs: `C:\ProgramData\rustpm\logs\`
 - IPC pipe: `\\.\pipe\rustpmd`
 - Privd pipe: `\\.\pipe\rustpm-privd`
 
@@ -209,15 +209,14 @@ Program config format (`programs.d\*.conf`):
 [program:example]
 directory = C:\Users\admin\example
 command = C:\Users\admin\example\bin\example.exe -c C:\Users\admin\example\config.ini
-user = Administrator
 privilege = elevated
 startsecs = 3
 autorestart = true
 redirect_stderr = true
 stdout_logfile_maxbytes = 50MB
 stdout_logfile_backups = 10
-stdout_logfile = C:\Program Files\rustpm\logs\%(program_name)s.log
-stderr_logfile = C:\Program Files\rustpm\logs\%(program_name)s-error.log
+stdout_logfile = C:\ProgramData\rustpm\logs\%(program_name)s.log
+stderr_logfile = C:\ProgramData\rustpm\logs\%(program_name)s-error.log
 ```
 
 If a Windows command path or argument contains spaces (for example `C:\Program Files\...`),
@@ -232,8 +231,8 @@ Supported keys (same as macOS):
 - `directory`
 - `command`
 - `user`:
-  - `Administrator` is treated as `privilege=elevated`
-  - for `privilege=normal`, a local non-admin account can be specified
+  - `Administrator`, `SYSTEM`, or `LocalSystem` is treated as `privilege=elevated` (omit `user` for `privilege=elevated` to run as `LocalSystem`)
+  - for `privilege=normal`, only `LocalService` or `NetworkService` is supported on Windows without stored credentials (default: `LocalService` when run under SCM)
 - `privilege` (`normal` or `elevated`)
 - `startsecs`
 - `autorestart`
@@ -251,7 +250,7 @@ socket = \\.\pipe\rustpmd
 privd_socket = \\.\pipe\rustpm-privd
 
 [web]
-enabled = true
+enabled = false
 bind = 127.0.0.1
 port = 18765
 expose = false
@@ -266,7 +265,7 @@ service_start_delay_secs = 30
 service_start_spin_interval_secs = 1
 ```
 
-Default password is `password` (recommended to change immediately in production).
+On Windows, `[web]` is disabled by default (`enabled = false`). Change `password_hash`, set `enabled = true`, and restart the `rustpm` service to enable it (default password in template is `password`, change immediately in production).
 
 ### OpenWrt (planned)
 

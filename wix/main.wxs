@@ -1,24 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <?ifndef Version?>
+    <?define Version="0.2.0"?>
+  <?endif?>
 
   <!-- ============================================================
        rustpm MSI Installer
        Compatible with WiX Toolset v5
 
        Build:
-         wix build main.wxs -arch x64 -o dist\rustpm-<version>-x64.msi
+         wix build main.wxs -arch x64 -ext WixToolset.Util.wixext -d Version=<version> -o ..\dist\rustpm-<version>-x64.msi
 
        Double-click the .msi to install (UAC elevation prompt).
        Or command-line:
-         msiexec /i rustpm-0.1.1-x64.msi                    (GUI)
-         msiexec /i rustpm-0.1.1-x64.msi /quiet /norestart   (silent)
-         msiexec /x rustpm-0.1.1-x64.msi                     (uninstall)
-         msiexec /i rustpm-0.1.1-x64.msi /f                 (repair)
+         msiexec /i rustpm-0.2.0-x64.msi                    (GUI)
+         msiexec /i rustpm-0.2.0-x64.msi /quiet /norestart   (silent)
+         msiexec /x rustpm-0.2.0-x64.msi                     (uninstall)
+         msiexec /i rustpm-0.2.0-x64.msi /f                 (repair)
   ============================================================ -->
 
   <Package Name="rustpm"
            Manufacturer="rustpm"
-           Version="0.1.1"
+           Version="$(var.Version)"
            UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890"
            ProductCode="*"
            Scope="perMachine"
@@ -76,11 +80,11 @@
                         ErrorControl="normal"
                         Arguments='run --config "[ConfigDir]rustpmd.conf"'>
           <ServiceDependency Id="rustpm-privd" />
-          <ServiceConfig FirstFailureActionType="restart"
-                         SecondFailureActionType="restart"
-                         ThirdFailureActionType="restart"
-                         RestartServiceDelayInSeconds="5"
-                         ResetPeriodInDays="1" />
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5"
+                              ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl Id="RustpmServiceControl"
                         Name="rustpm"
@@ -102,11 +106,11 @@
                         Account="LocalSystem"
                         ErrorControl="normal"
                         Arguments='--config "[ConfigDir]rustpmd.conf"'>
-          <ServiceConfig FirstFailureActionType="restart"
-                         SecondFailureActionType="restart"
-                         ThirdFailureActionType="restart"
-                         RestartServiceDelayInSeconds="5"
-                         ResetPeriodInDays="1" />
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="5"
+                              ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl Id="RustpmPrivdServiceControl"
                         Name="rustpm-privd"
@@ -177,7 +181,7 @@
                          Value="[INSTALLFOLDER]"
                          Type="string" />
           <RegistryValue Name="Version"
-                         Value="0.1.1"
+                         Value="$(var.Version)"
                          Type="string" />
         </RegistryKey>
       </Component>
