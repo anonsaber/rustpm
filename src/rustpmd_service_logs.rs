@@ -1,9 +1,8 @@
 use super::*;
 
-pub(super) fn apply_stdio_for_service(
+pub(super) fn open_stdio_files_for_service(
     svc: &ServiceConfig,
-    cmd: &mut Command,
-) -> Result<ServiceLogBindings> {
+) -> Result<(Option<std::fs::File>, Option<std::fs::File>, ServiceLogBindings)> {
     let mut bindings = ServiceLogBindings::default();
     if let Some(path) = &svc.stdout_logfile {
         bindings.stdout = Some(ensure_service_log_file(path)?);
@@ -12,7 +11,7 @@ pub(super) fn apply_stdio_for_service(
         bindings.stderr = Some(ensure_service_log_file(path)?);
     }
 
-    let stdout = if let Some(path) = &svc.stdout_logfile {
+    let stdout_file = if let Some(path) = &svc.stdout_logfile {
         rotate_log_if_needed(
             path,
             svc.stdout_logfile_maxbytes,
@@ -24,27 +23,23 @@ pub(super) fn apply_stdio_for_service(
             .append(true)
             .open(path)
             .with_context(|| format!("failed to open stdout_logfile: {}", path.display()))?;
-        Stdio::from(file)
+        Some(file)
     } else {
-        Stdio::inherit()
+        None
     };
 
-    if svc.redirect_stderr {
-        let stderr = if let Some(path) = &svc.stdout_logfile {
+    let stderr_file = if svc.redirect_stderr {
+        if let Some(path) = &svc.stdout_logfile {
             let file = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
                 .with_context(|| format!("failed to open redirected stderr file: {}", path.display()))?;
-            Stdio::from(file)
+            Some(file)
         } else {
-            Stdio::inherit()
-        };
-        cmd.stdout(stdout).stderr(stderr);
-        return Ok(bindings);
-    }
-
-    let stderr = if let Some(path) = &svc.stderr_logfile {
+            None
+        }
+    } else if let Some(path) = &svc.stderr_logfile {
         rotate_log_if_needed(
             path,
             svc.stdout_logfile_maxbytes,
@@ -56,11 +51,22 @@ pub(super) fn apply_stdio_for_service(
             .append(true)
             .open(path)
             .with_context(|| format!("failed to open stderr_logfile: {}", path.display()))?;
-        Stdio::from(file)
+        Some(file)
     } else {
-        Stdio::inherit()
+        None
     };
 
+    Ok((stdout_file, stderr_file, bindings))
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) fn apply_stdio_for_service(
+    svc: &ServiceConfig,
+    cmd: &mut Command,
+) -> Result<ServiceLogBindings> {
+    let (stdout_file, stderr_file, bindings) = open_stdio_files_for_service(svc)?;
+    let stdout = stdout_file.map(Stdio::from).unwrap_or_else(Stdio::inherit);
+    let stderr = stderr_file.map(Stdio::from).unwrap_or_else(Stdio::inherit);
     cmd.stdout(stdout).stderr(stderr);
     Ok(bindings)
 }

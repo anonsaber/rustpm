@@ -41,7 +41,7 @@ pub(super) async fn sync_services_from_config_impl(
         desired_managed.insert(svc.name.clone());
         let existed = {
             let guard = handles.read().await;
-            guard.contains_key(&svc.name)
+            guard.get(&svc.name).is_some_and(|tx| !tx.is_closed())
         };
         if !existed {
             register_service_actor(
@@ -242,17 +242,21 @@ pub(super) async fn reload_single_service_from_file_impl(
     }
     {
         let mut meta_guard = service_meta.write().await;
-        for svc in &managed_services {
-            meta_guard.insert(
-                svc.name.clone(),
-                ServiceMeta {
-                    stdout_logfile: svc.stdout_logfile.as_ref().map(|v| v.display().to_string()),
-                    stderr_logfile: svc.stderr_logfile.as_ref().map(|v| v.display().to_string()),
-                    stdout_binding: None,
-                    stderr_binding: None,
-                },
-            );
-        }
+        meta_guard.insert(
+            target_cfg.name.clone(),
+            ServiceMeta {
+                stdout_logfile: target_cfg
+                    .stdout_logfile
+                    .as_ref()
+                    .map(|v| v.display().to_string()),
+                stderr_logfile: target_cfg
+                    .stderr_logfile
+                    .as_ref()
+                    .map(|v| v.display().to_string()),
+                stdout_binding: None,
+                stderr_binding: None,
+            },
+        );
     }
 
     restart_service_with_new_config(
@@ -286,8 +290,14 @@ async fn restart_service_with_new_config(
         );
     };
 
+    let wait_budget = Duration::from_secs(svc.restart.stop_grace_secs.saturating_add(5));
     let _ = old_tx.send(ServiceCommand::Shutdown).await;
-    sleep(Duration::from_millis(60)).await;
+    if timeout(wait_budget, old_tx.closed()).await.is_err() {
+        warn!(
+            service = %service_name,
+            "timed out waiting for previous service actor to exit during reload"
+        );
+    }
 
     register_service_actor(svc, handles, state, service_meta, startup_policy).await;
     control_service(
@@ -296,7 +306,7 @@ async fn restart_service_with_new_config(
         service_sources,
         service_meta,
         &service_name,
-        ServiceCommand::Restart,
+        ServiceCommand::Start,
     )
     .await
 }

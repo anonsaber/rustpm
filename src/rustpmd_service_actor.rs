@@ -60,7 +60,65 @@ pub(super) async fn manage_service_actor_impl(
             if first_start_pending {
                 let now = Instant::now();
                 if startup_policy.first_start_not_before > now {
-                    sleep(startup_policy.first_start_not_before.duration_since(now)).await;
+                    let delay = startup_policy.first_start_not_before.duration_since(now);
+                    update_state(
+                        &state,
+                        &name,
+                        RuntimeRecord {
+                            state: ServiceState::Stopped,
+                            pid: None,
+                            restarts: restart_count,
+                            message: "waiting for initial startup delay".to_string(),
+                        },
+                    )
+                    .await;
+                    let delay_sleep = sleep(delay);
+                    tokio::pin!(delay_sleep);
+                    loop {
+                        tokio::select! {
+                            _ = &mut delay_sleep => {
+                                break;
+                            }
+                            maybe_cmd = rx.recv() => {
+                                match maybe_cmd {
+                                    Some(cmd) => {
+                                        if let ControlOutcome::Exit = apply_control(cmd, &mut desired_running, &mut backoff_until).await? {
+                                            update_state(
+                                                &state,
+                                                &name,
+                                                RuntimeRecord {
+                                                    state: ServiceState::Stopped,
+                                                    pid: None,
+                                                    restarts: restart_count,
+                                                    message: "daemon shutdown".to_string(),
+                                                },
+                                            )
+                                            .await;
+                                            return Ok(());
+                                        }
+                                        if !desired_running {
+                                            update_state(
+                                                &state,
+                                                &name,
+                                                RuntimeRecord {
+                                                    state: ServiceState::Stopped,
+                                                    pid: None,
+                                                    restarts: restart_count,
+                                                    message: "stopped before startup".to_string(),
+                                                },
+                                            )
+                                            .await;
+                                            break;
+                                        }
+                                    }
+                                    None => return Ok(()),
+                                }
+                            }
+                        }
+                    }
+                    if !desired_running {
+                        continue;
+                    }
                 }
                 first_start_pending = false;
             }
@@ -131,7 +189,7 @@ pub(super) async fn manage_service_actor_impl(
                     update_runtime_log_bindings(&service_meta, &name, &started.log_bindings).await;
                     if svc.start_secs > 0 {
                         let window = Duration::from_secs(svc.start_secs);
-                        match timeout(window, started.child.child.wait()).await {
+                        match timeout(window, started.child.wait()).await {
                             Ok(wait_result) => {
                                 let status = wait_result.with_context(|| {
                                     format!("wait failed in start window for {}", name)
@@ -269,7 +327,7 @@ pub(super) async fn manage_service_actor_impl(
 
         if let Some(running_child) = running.as_mut() {
             tokio::select! {
-                status = running_child.child.wait() => {
+                status = running_child.wait() => {
                     let status = status.with_context(|| format!("wait failed: {}", name))?;
                     running = None;
 

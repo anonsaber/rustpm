@@ -3,111 +3,73 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU32, AtomicUsize, Ordering},
-        OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        Mutex, OnceLock,
     },
 };
 
 use anyhow::{anyhow, Result};
 use tokio::sync::watch;
+use windows::{
+    core::{PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{ERROR_SUCCESS, NO_ERROR},
+        System::Services::{
+            ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW,
+            DeleteService, OpenSCManagerW, OpenServiceW, RegisterServiceCtrlHandlerExW,
+            SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW, SC_ACTION,
+            SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_ALL_ACCESS, SERVICE_ACCEPT_SHUTDOWN,
+            SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_CONFIG_FAILURE_ACTIONS,
+            SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START,
+            SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_RUNNING, SERVICE_START_PENDING,
+            SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE,
+            SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+        },
+    },
+};
 
 pub const SERVICE_NAME: &str = "rustpm";
 
-#[link(name = "advapi32")]
-extern "system" {
-    fn OpenSCManagerW(lpMachineName: *const u16, lpDatabaseName: *const u16, dwDesiredAccess: u32) -> *mut std::ffi::c_void;
-    fn CloseServiceHandle(hSCObject: *mut std::ffi::c_void) -> i32;
-    fn CreateServiceW(
-        hSCManager: *mut std::ffi::c_void,
-        lpServiceName: *const u16,
-        lpDisplayName: *const u16,
-        dwDesiredAccess: u32,
-        dwServiceType: u32,
-        dwStartType: u32,
-        dwErrorControl: u32,
-        lpBinaryPathName: *const u16,
-        lpLoadOrderGroup: *const u16,
-        lpdwTagId: *const u32,
-        lpDependencies: *const u16,
-        lpServiceStartName: *const u16,
-        lpPassword: *const u16,
-    ) -> *mut std::ffi::c_void;
-    fn OpenServiceW(hSCManager: *mut std::ffi::c_void, lpServiceName: *const u16, dwDesiredAccess: u32) -> *mut std::ffi::c_void;
-    fn DeleteService(hService: *mut std::ffi::c_void) -> i32;
-    fn StartServiceW(hService: *mut std::ffi::c_void, dwNumServiceArgs: u32, lpServiceArgVectors: *const *const u16) -> i32;
-    fn ControlService(hService: *mut std::ffi::c_void, dwControl: u32, lpServiceStatus: *mut SERVICE_STATUS) -> i32;
-    fn StartServiceCtrlDispatcherW(lpServiceTable: *const SERVICE_TABLE_ENTRY) -> i32;
-    fn RegisterServiceCtrlHandlerExW(lpServiceName: *const u16, lpHandlerProc: LphandlerFunctionEx, lpContext: *mut std::ffi::c_void) -> isize;
-    fn SetServiceStatus(hService: isize, lpServiceStatus: *const SERVICE_STATUS) -> i32;
-    fn ChangeServiceConfig2W(hService: *mut std::ffi::c_void, dwInfoLevel: u32, lpInfo: *const std::ffi::c_void) -> i32;
-}
+static SERVICE_HANDLE: AtomicUsize = AtomicUsize::new(0);
+static SERVICE_CHECKPOINT: AtomicU32 = AtomicU32::new(1);
+static SERVICE_STOPPED_REPORTED: AtomicBool = AtomicBool::new(false);
+static SERVICE_STATUS_LOCK: Mutex<()> = Mutex::new(());
+static ACTIVE_SERVICE_NAME: OnceLock<&'static str> = OnceLock::new();
+static SERVICE_STOP_TX: OnceLock<watch::Sender<bool>> = OnceLock::new();
+static DAEMON_RUNNER: OnceLock<Mutex<Option<Box<dyn FnOnce() -> Result<()> + Send>>>> =
+    OnceLock::new();
 
-type LphandlerFunctionEx = unsafe extern "system" fn(u32, u32, *mut std::ffi::c_void, *mut std::ffi::c_void) -> u32;
+struct ScHandleGuard(SC_HANDLE);
 
-#[repr(C)]
-struct SERVICE_TABLE_ENTRY {
-    lpServiceName: *const u16,
-    lpServiceProc: Option<unsafe extern "system" fn(u32, *mut *const u16)>,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SERVICE_STATUS {
-    dwServiceType: u32,
-    dwCurrentState: u32,
-    dwControlsAccepted: u32,
-    dwWin32ExitCode: u32,
-    dwServiceSpecificExitCode: u32,
-    dwCheckPoint: u32,
-    dwWaitHint: u32,
-}
-
-impl Default for SERVICE_STATUS {
-    fn default() -> Self {
-        unsafe { std::mem::zeroed() }
+impl Drop for ScHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseServiceHandle(self.0);
+            }
+        }
     }
 }
 
-const SC_MANAGER_ALL_ACCESS: u32 = 0xF01FF;
-const SERVICE_ALL_ACCESS: u32 = 0xF01FF;
-const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
-const SERVICE_DEMAND_START: u32 = 0x00000003;
-const SERVICE_ERROR_NORMAL: u32 = 0x00000001;
-const SERVICE_CONTROL_STOP: u32 = 0x00000013;
-const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000005;
-const SERVICE_STOPPED: u32 = 0x00000001;
-const SERVICE_RUNNING: u32 = 0x00000004;
-const SERVICE_START_PENDING: u32 = 0x00000002;
-const SERVICE_STOP_PENDING: u32 = 0x00000006;
-const SERVICE_ACCEPT_STOP: u32 = 0x00000020;
-const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000040;
-const SERVICE_CONFIG_FAILURE_ACTIONS: u32 = 0x00000002;
-const SC_ACTION_RESTART: u32 = 0x00000001;
-
-#[repr(C)]
-struct SC_ACTION {
-    sc_action_type: u32,
-    sc_delay: u32,
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-#[repr(C)]
-struct SERVICE_FAILURE_ACTIONS {
-    sc_dwResetPeriod: u32,
-    sc_lpRebootMsg: *const u16,
-    sc_lpCommand: *const u16,
-    sc_cActions: u32,
-    sc_lpsaActions: *const SC_ACTION,
-}
-
-static SERVICE_HANDLE: AtomicUsize = AtomicUsize::new(0);
-static SERVICE_CHECKPOINT: AtomicU32 = AtomicU32::new(0);
-static SERVICE_STOP_TX: OnceLock<watch::Sender<bool>> = OnceLock::new();
-static DAEMON_RUNNER: OnceLock<std::sync::Mutex<Option<Box<dyn FnOnce() -> Result<()> + Send>>>> = OnceLock::new();
-
-fn set_service_status(state: u32, exit_code: u32) {
-    let handle = SERVICE_HANDLE.load(Ordering::SeqCst) as isize;
-    if handle == 0 { return; }
-    let checkpoint = if state == SERVICE_STOP_PENDING || state == SERVICE_START_PENDING {
+fn set_service_status(state: SERVICE_STATUS_CURRENT_STATE, exit_code: u32) {
+    let _guard = match SERVICE_STATUS_LOCK.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if SERVICE_STOPPED_REPORTED.load(Ordering::SeqCst) {
+        return;
+    }
+    let raw_handle = SERVICE_HANDLE.load(Ordering::SeqCst);
+    if raw_handle == 0 {
+        return;
+    }
+    let handle = SERVICE_STATUS_HANDLE(raw_handle as *mut std::ffi::c_void);
+    let is_pending = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING;
+    let checkpoint = if is_pending {
         SERVICE_CHECKPOINT.fetch_add(1, Ordering::SeqCst)
     } else {
         0
@@ -115,36 +77,35 @@ fn set_service_status(state: u32, exit_code: u32) {
     let status = SERVICE_STATUS {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
-        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN } else { 0 },
+        dwControlsAccepted: if state == SERVICE_RUNNING {
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+        } else {
+            0
+        },
         dwWin32ExitCode: exit_code,
         dwServiceSpecificExitCode: 0,
         dwCheckPoint: checkpoint,
-        dwWaitHint: if state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING { 30000 } else { 0 },
+        dwWaitHint: if is_pending { 30_000 } else { 0 },
     };
-    unsafe { SetServiceStatus(handle, &status); }
+    if let Err(err) = unsafe { SetServiceStatus(handle, &status) } {
+        tracing::warn!(error = %err, state = state.0, "SetServiceStatus failed");
+    }
+    if state == SERVICE_STOPPED {
+        SERVICE_STOPPED_REPORTED.store(true, Ordering::SeqCst);
+    }
 }
 
 fn start_progress_reporter() {
-    let handle = SERVICE_HANDLE.load(Ordering::SeqCst) as isize;
-    if handle == 0 { return; }
-    std::thread::spawn(move || {
-        loop {
+    if SERVICE_HANDLE.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    std::thread::spawn(|| {
+        while !SERVICE_STOPPED_REPORTED.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_secs(5));
-            let state = SERVICE_CHECKPOINT.load(Ordering::SeqCst);
-            if state == u32::MAX {
+            if SERVICE_STOPPED_REPORTED.load(Ordering::SeqCst) {
                 break;
             }
-            let cp = SERVICE_CHECKPOINT.fetch_add(1, Ordering::SeqCst);
-            let status = SERVICE_STATUS {
-                dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-                dwCurrentState: SERVICE_STOP_PENDING,
-                dwControlsAccepted: 0,
-                dwWin32ExitCode: 0,
-                dwServiceSpecificExitCode: 0,
-                dwCheckPoint: cp + 1,
-                dwWaitHint: 30000,
-            };
-            unsafe { SetServiceStatus(handle, &status); }
+            set_service_status(SERVICE_STOP_PENDING, 0);
         }
     });
 }
@@ -162,32 +123,46 @@ unsafe extern "system" fn service_ctrl_handler(
             if let Some(tx) = SERVICE_STOP_TX.get() {
                 let _ = tx.send(true);
             }
-            0
+            NO_ERROR.0
         }
-        _ => 0,
+        _ => ERROR_SUCCESS.0,
     }
 }
 
-unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *const u16) {
+unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     // Create watch channel BEFORE registering the handler, so the handler can
     // always signal the daemon even if STOP arrives during initialization.
     let (stop_tx, _) = watch::channel(false);
     let _ = SERVICE_STOP_TX.set(stop_tx);
+    SERVICE_STOPPED_REPORTED.store(false, Ordering::SeqCst);
 
-    let name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-    let handle = RegisterServiceCtrlHandlerExW(name_wide.as_ptr(), service_ctrl_handler, std::ptr::null_mut());
-    SERVICE_HANDLE.store(handle as usize, Ordering::SeqCst);
+    let active_name = ACTIVE_SERVICE_NAME.get().copied().unwrap_or(SERVICE_NAME);
+    let name_wide = to_wide(active_name);
+    let handle = match RegisterServiceCtrlHandlerExW(
+        PCWSTR(name_wide.as_ptr()),
+        Some(service_ctrl_handler),
+        None,
+    ) {
+        Ok(h) => h,
+        Err(err) => {
+            tracing::error!(service = active_name, error = %err, "RegisterServiceCtrlHandlerExW failed");
+            return;
+        }
+    };
+    SERVICE_HANDLE.store(handle.0 as usize, Ordering::SeqCst);
 
     set_service_status(SERVICE_START_PENDING, 0);
-    set_service_status(SERVICE_RUNNING, 0);
 
-    let result = {
-        let cell = DAEMON_RUNNER.get_or_init(|| std::sync::Mutex::new(None));
-        let mut guard = cell.lock().unwrap();
+    let runner = {
+        let cell = DAEMON_RUNNER.get_or_init(|| Mutex::new(None));
+        let mut guard = match cell.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         guard.take()
     };
 
-    let result = match result {
+    let result = match runner {
         Some(runner) => runner(),
         None => Err(anyhow!("no daemon runner registered")),
     };
@@ -195,39 +170,45 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *const u16) {
     let exit_code = match &result {
         Ok(_) => 0,
         Err(e) => {
-            tracing::error!(error = %e, "service daemon exited with error");
+            tracing::error!(service = active_name, error = %e, "service daemon exited with error");
             1
         }
     };
 
-    // Signal progress reporter to stop
-    SERVICE_CHECKPOINT.store(u32::MAX, Ordering::SeqCst);
     set_service_status(SERVICE_STOPPED, exit_code);
+}
+
+/// Marks the Windows service as RUNNING once core daemon initialization succeeds.
+pub fn notify_service_running() {
+    set_service_status(SERVICE_RUNNING, 0);
 }
 
 pub fn run_as_service<F>(service_name: &'static str, daemon_fn: F) -> Result<()>
 where
     F: FnOnce() -> Result<()> + Send + 'static,
 {
+    let _ = ACTIVE_SERVICE_NAME.set(service_name);
     {
-        let cell = DAEMON_RUNNER.get_or_init(|| std::sync::Mutex::new(None));
-        let mut guard = cell.lock().unwrap();
+        let cell = DAEMON_RUNNER.get_or_init(|| Mutex::new(None));
+        let mut guard = match cell.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         *guard = Some(Box::new(daemon_fn));
     }
 
-    let name_wide: Vec<u16> = service_name.encode_utf16().chain(std::iter::once(0)).collect();
-    let entry = SERVICE_TABLE_ENTRY {
-        lpServiceName: name_wide.as_ptr(),
-        lpServiceProc: Some(service_main),
-    };
+    let mut name_wide = to_wide(service_name);
+    let table = [
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: PWSTR(name_wide.as_mut_ptr()),
+            lpServiceProc: Some(service_main),
+        },
+        SERVICE_TABLE_ENTRYW::default(),
+    ];
 
     unsafe {
-        let ret = StartServiceCtrlDispatcherW(&entry);
-        if ret == 0 {
-            Err(anyhow!("StartServiceCtrlDispatcherW failed"))
-        } else {
-            Ok(())
-        }
+        StartServiceCtrlDispatcherW(table.as_ptr())
+            .map_err(|err| anyhow!("StartServiceCtrlDispatcherW failed for {}: {}", service_name, err))
     }
 }
 
@@ -237,74 +218,57 @@ pub fn service_stop_receiver() -> Option<watch::Receiver<bool>> {
 
 pub fn stop_service() -> Result<()> {
     unsafe {
-        let sc_manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
-        if sc_manager.is_null() {
-            return Err(anyhow!("failed to open SC Manager"));
-        }
+        let sc_manager = ScHandleGuard(
+            OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open SC Manager: {}", e))?,
+        );
+        let service_name_wide = to_wide(SERVICE_NAME);
+        let service_handle = ScHandleGuard(
+            OpenServiceW(sc_manager.0, PCWSTR(service_name_wide.as_ptr()), SERVICE_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open service {}: {}", SERVICE_NAME, e))?,
+        );
 
-        let service_name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-
-        let service_handle = OpenServiceW(sc_manager, service_name_wide.as_ptr(), SERVICE_ALL_ACCESS);
-        if service_handle.is_null() {
-            let _ = CloseServiceHandle(sc_manager);
-            return Err(anyhow!("failed to open service"));
-        }
-
-        let mut status: SERVICE_STATUS = std::mem::zeroed();
-        if ControlService(service_handle, SERVICE_CONTROL_STOP, &mut status) != 0 {
-            let _ = CloseServiceHandle(service_handle);
-            let _ = CloseServiceHandle(sc_manager);
-            tracing::info!(service = SERVICE_NAME, "Windows Service stopped");
-            Ok(())
-        } else {
-            let _ = CloseServiceHandle(service_handle);
-            let _ = CloseServiceHandle(sc_manager);
-            Err(anyhow!("failed to stop service"))
-        }
+        let mut status = SERVICE_STATUS::default();
+        ControlService(service_handle.0, SERVICE_CONTROL_STOP, &mut status)
+            .map_err(|e| anyhow!("failed to stop service {}: {}", SERVICE_NAME, e))?;
+        tracing::info!(service = SERVICE_NAME, "Windows Service stopped");
+        Ok(())
     }
 }
 
 pub fn configure_service_failure_actions() -> Result<()> {
-    let actions = [SC_ACTION {
-        sc_action_type: SC_ACTION_RESTART,
-        sc_delay: 5000,
+    let mut actions = [SC_ACTION {
+        Type: SC_ACTION_RESTART,
+        Delay: 5000,
     }];
-    let failure_actions = SERVICE_FAILURE_ACTIONS {
-        sc_dwResetPeriod: 86400,
-        sc_lpRebootMsg: std::ptr::null(),
-        sc_lpCommand: std::ptr::null(),
-        sc_cActions: 1,
-        sc_lpsaActions: actions.as_ptr(),
+    let failure_actions = SERVICE_FAILURE_ACTIONSW {
+        dwResetPeriod: 86400,
+        lpRebootMsg: PWSTR::null(),
+        lpCommand: PWSTR::null(),
+        cActions: actions.len() as u32,
+        lpsaActions: actions.as_mut_ptr(),
     };
 
     unsafe {
-        let sc_manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
-        if sc_manager.is_null() {
-            return Err(anyhow!("failed to open SC Manager for failure actions"));
-        }
-
-        let service_name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-        let service_handle = OpenServiceW(sc_manager, service_name_wide.as_ptr(), SERVICE_ALL_ACCESS);
-        if service_handle.is_null() {
-            let _ = CloseServiceHandle(sc_manager);
-            return Err(anyhow!("failed to open service for failure actions"));
-        }
-
-        let ret = ChangeServiceConfig2W(
-            service_handle,
-            SERVICE_CONFIG_FAILURE_ACTIONS,
-            &failure_actions as *const _ as *const std::ffi::c_void,
+        let sc_manager = ScHandleGuard(
+            OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open SC Manager for failure actions: {}", e))?,
+        );
+        let service_name_wide = to_wide(SERVICE_NAME);
+        let service_handle = ScHandleGuard(
+            OpenServiceW(sc_manager.0, PCWSTR(service_name_wide.as_ptr()), SERVICE_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open service for failure actions: {}", e))?,
         );
 
-        let _ = CloseServiceHandle(service_handle);
-        let _ = CloseServiceHandle(sc_manager);
+        ChangeServiceConfig2W(
+            service_handle.0,
+            SERVICE_CONFIG_FAILURE_ACTIONS,
+            Some(&failure_actions as *const _ as *const std::ffi::c_void),
+        )
+        .map_err(|e| anyhow!("ChangeServiceConfig2W failed: {}", e))?;
 
-        if ret != 0 {
-            tracing::info!(service = SERVICE_NAME, "SCM failure actions configured (auto-restart)");
-            Ok(())
-        } else {
-            Err(anyhow!("ChangeServiceConfig2W failed"))
-        }
+        tracing::info!(service = SERVICE_NAME, "SCM failure actions configured (auto-restart)");
+        Ok(())
     }
 }
 
@@ -314,38 +278,33 @@ pub fn install_service(config_path: &PathBuf) -> Result<()> {
     let binary_path = format!("\"{}\" run --config \"{}\"", exe_path_str, config_path.to_string_lossy());
 
     unsafe {
-        let sc_manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
-        if sc_manager.is_null() {
-            return Err(anyhow!("failed to open SC Manager"));
-        }
-
-        let service_name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-        let display_name_wide: Vec<u16> = "rustpm".encode_utf16().chain(std::iter::once(0)).collect();
-        let binary_path_wide: Vec<u16> = binary_path.encode_utf16().chain(std::iter::once(0)).collect();
-
-        let service_handle = CreateServiceW(
-            sc_manager,
-            service_name_wide.as_ptr(),
-            display_name_wide.as_ptr(),
-            SERVICE_ALL_ACCESS,
-            SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_DEMAND_START,
-            SERVICE_ERROR_NORMAL,
-            binary_path_wide.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
+        let sc_manager = ScHandleGuard(
+            OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open SC Manager: {}", e))?,
         );
+        let service_name_wide = to_wide(SERVICE_NAME);
+        let display_name_wide = to_wide("rustpm");
+        let binary_path_wide = to_wide(&binary_path);
 
-        if service_handle.is_null() {
-            let _ = CloseServiceHandle(sc_manager);
-            return Err(anyhow!("failed to create service"));
-        }
-
-        let _ = CloseServiceHandle(service_handle);
-        let _ = CloseServiceHandle(sc_manager);
+        let service_handle = ScHandleGuard(
+            CreateServiceW(
+                sc_manager.0,
+                PCWSTR(service_name_wide.as_ptr()),
+                PCWSTR(display_name_wide.as_ptr()),
+                SERVICE_ALL_ACCESS,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_DEMAND_START,
+                SERVICE_ERROR_NORMAL,
+                PCWSTR(binary_path_wide.as_ptr()),
+                PCWSTR::null(),
+                None,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                PCWSTR::null(),
+            )
+            .map_err(|e| anyhow!("failed to create service: {}", e))?,
+        );
+        drop(service_handle);
     }
 
     tracing::info!(service = SERVICE_NAME, "Windows Service installed successfully");
@@ -359,78 +318,51 @@ pub fn install_service(config_path: &PathBuf) -> Result<()> {
 
 pub fn uninstall_service() -> Result<()> {
     unsafe {
-        let sc_manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
-        if sc_manager.is_null() {
-            return Err(anyhow!("failed to open SC Manager"));
-        }
+        let sc_manager = ScHandleGuard(
+            OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open SC Manager: {}", e))?,
+        );
+        let service_name_wide = to_wide(SERVICE_NAME);
+        let service_handle = ScHandleGuard(
+            OpenServiceW(sc_manager.0, PCWSTR(service_name_wide.as_ptr()), SERVICE_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open service: {}", e))?,
+        );
 
-        let service_name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-
-        let service_handle = OpenServiceW(sc_manager, service_name_wide.as_ptr(), SERVICE_ALL_ACCESS);
-        if service_handle.is_null() {
-            let _ = CloseServiceHandle(sc_manager);
-            return Err(anyhow!("failed to open service"));
-        }
-
-        if DeleteService(service_handle) != 0 {
-            let _ = CloseServiceHandle(service_handle);
-            let _ = CloseServiceHandle(sc_manager);
-            tracing::info!(service = SERVICE_NAME, "Windows Service uninstalled successfully");
-            Ok(())
-        } else {
-            let _ = CloseServiceHandle(service_handle);
-            let _ = CloseServiceHandle(sc_manager);
-            Err(anyhow!("failed to delete service"))
-        }
+        DeleteService(service_handle.0).map_err(|e| anyhow!("failed to delete service: {}", e))?;
+        tracing::info!(service = SERVICE_NAME, "Windows Service uninstalled successfully");
+        Ok(())
     }
 }
 
 pub fn start_service() -> Result<()> {
     unsafe {
-        let sc_manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
-        if sc_manager.is_null() {
-            return Err(anyhow!("failed to open SC Manager"));
-        }
+        let sc_manager = ScHandleGuard(
+            OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open SC Manager: {}", e))?,
+        );
+        let service_name_wide = to_wide(SERVICE_NAME);
+        let service_handle = ScHandleGuard(
+            OpenServiceW(sc_manager.0, PCWSTR(service_name_wide.as_ptr()), SERVICE_ALL_ACCESS)
+                .map_err(|e| anyhow!("failed to open service: {}", e))?,
+        );
 
-        let service_name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-
-        let service_handle = OpenServiceW(sc_manager, service_name_wide.as_ptr(), SERVICE_ALL_ACCESS);
-        if service_handle.is_null() {
-            let _ = CloseServiceHandle(sc_manager);
-            return Err(anyhow!("failed to open service"));
-        }
-
-        if StartServiceW(service_handle, 0, std::ptr::null()) != 0 {
-            let _ = CloseServiceHandle(service_handle);
-            let _ = CloseServiceHandle(sc_manager);
-            tracing::info!(service = SERVICE_NAME, "Windows Service started");
-            Ok(())
-        } else {
-            let _ = CloseServiceHandle(service_handle);
-            let _ = CloseServiceHandle(sc_manager);
-            Err(anyhow!("failed to start service"))
-        }
+        StartServiceW(service_handle.0, None).map_err(|e| anyhow!("failed to start service: {}", e))?;
+        tracing::info!(service = SERVICE_NAME, "Windows Service started");
+        Ok(())
     }
 }
 
 pub fn service_exists() -> bool {
     unsafe {
-        let sc_manager = match OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS) {
-            h if !h.is_null() => h,
-            _ => return false,
+        let Ok(sc_manager) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS) else {
+            return false;
         };
-
-        let service_name_wide: Vec<u16> = SERVICE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
-
-        let service_handle = OpenServiceW(sc_manager, service_name_wide.as_ptr(), SERVICE_ALL_ACCESS);
-
-        let _ = CloseServiceHandle(sc_manager);
-
-        if !service_handle.is_null() {
-            let _ = CloseServiceHandle(service_handle);
-            true
-        } else {
-            false
-        }
+        let sc_manager = ScHandleGuard(sc_manager);
+        let service_name_wide = to_wide(SERVICE_NAME);
+        let Ok(service_handle) = OpenServiceW(sc_manager.0, PCWSTR(service_name_wide.as_ptr()), SERVICE_ALL_ACCESS) else {
+            return false;
+        };
+        let _service_handle = ScHandleGuard(service_handle);
+        true
     }
 }

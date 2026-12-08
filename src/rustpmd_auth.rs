@@ -13,9 +13,54 @@ pub(super) async fn unauthorized_json(
     state: &AppState,
     client_ip: Option<IpAddr>,
 ) -> Option<axum::response::Response> {
-    if is_authorized(headers, state, client_ip).await {
+    if has_valid_session(headers, state, client_ip).await {
         return None;
     }
+
+    let password = crate::web_auth_utils::extract_password_from_headers(headers);
+    if !password.is_empty() {
+        let web_policy = &state.policies.web_security;
+        let ip_prefix = crate::web_auth_utils::client_ip_prefix(client_ip);
+        let limit_key = ip_prefix.unwrap_or_else(|| "unknown".to_string());
+        let now = crate::web_auth_utils::now_epoch_secs();
+        {
+            let mut failures = state.login_failures.write().await;
+            super::rustpmd_security_state::prune_login_failures(&mut failures, now, web_policy);
+            if let Some(entry) = failures.get_mut(&limit_key) {
+                if entry.blocked_until > now {
+                    return Some(
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(to_api_control_response(ControlResponse::err(
+                                ResponseCode::RateLimited,
+                                "too many failed auth attempts, retry later",
+                            ))),
+                        )
+                            .into_response(),
+                    );
+                }
+                if entry.blocked_until > 0 {
+                    entry.blocked_until = 0;
+                    entry.count = 0;
+                    entry.last_updated_at = now;
+                }
+            }
+        }
+
+        let valid = {
+            let guard = state.web_auth.read().await;
+            verify_password(&password, &guard.password_hash)
+        };
+        if valid {
+            let mut failures = state.login_failures.write().await;
+            super::rustpmd_security_state::clear_login_failure(&mut failures, &limit_key);
+            return None;
+        }
+        let mut failures = state.login_failures.write().await;
+        super::rustpmd_security_state::prune_login_failures(&mut failures, now, web_policy);
+        super::rustpmd_security_state::mark_login_failure(&mut failures, &limit_key, now, web_policy);
+    }
+
     Some(
         (
             StatusCode::UNAUTHORIZED,
@@ -25,18 +70,6 @@ pub(super) async fn unauthorized_json(
         )
             .into_response(),
     )
-}
-
-async fn is_authorized(headers: &HeaderMap, state: &AppState, client_ip: Option<IpAddr>) -> bool {
-    if has_valid_session(headers, state, client_ip).await {
-        return true;
-    }
-    let password = crate::web_auth_utils::extract_password_from_headers(headers);
-    if password.is_empty() {
-        return false;
-    }
-    let guard = state.web_auth.read().await;
-    verify_password(&password, &guard.password_hash)
 }
 
 async fn has_valid_session(

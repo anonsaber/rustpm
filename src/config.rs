@@ -48,6 +48,7 @@ const ALLOWED_PROGRAM_KEYS: &[&str] = &[
     "directory",
     "command",
     "user",
+    "autostart",
     "startsecs",
     "autorestart",
     "redirect_stderr",
@@ -725,7 +726,7 @@ fn build_service_config(
     let command_raw = kv
         .get("command")
         .ok_or_else(|| anyhow!("program '{}' missing command", program_name))?;
-    let argv = shlex::split(command_raw)
+    let argv = split_command_args(command_raw)
         .ok_or_else(|| anyhow!("program '{}' command parse failed", program_name))?;
     if argv.is_empty() {
         return Err(anyhow!("program '{}' command is empty", program_name));
@@ -733,11 +734,16 @@ fn build_service_config(
     let command = argv[0].clone();
     let args = argv[1..].to_vec();
 
-    let directory = kv.get("directory").map(PathBuf::from);
+    let directory = kv
+        .get("directory")
+        .map(|v| strip_surrounding_quotes(v))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let user = kv
         .get("user")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
+    let autostart = parse_bool(kv.get("autostart"), true, "autostart", program_name)?;
     let start_secs = parse_u64(kv.get("startsecs"), 1, "startsecs", program_name)?;
     let autorestart = parse_bool(kv.get("autorestart"), true, "autorestart", program_name)?;
     let redirect_stderr =
@@ -787,7 +793,7 @@ fn build_service_config(
         command,
         args,
         working_dir: directory,
-        autostart: true,
+        autostart,
         start_secs,
         user,
         redirect_stderr,
@@ -821,6 +827,86 @@ fn validate_service_name(name: &str, parse_policy: ProgramParsePolicy) -> Result
         ));
     }
     Ok(())
+}
+
+fn strip_surrounding_quotes(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn split_command_args(raw: &str) -> Option<Vec<String>> {
+    #[cfg(unix)]
+    {
+        shlex::split(raw)
+    }
+    #[cfg(windows)]
+    {
+        split_windows_command_line(raw)
+    }
+}
+
+#[cfg(windows)]
+fn split_windows_command_line(raw: &str) -> Option<Vec<String>> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut in_quotes = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' if !in_quotes => {
+                if in_token {
+                    args.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            '"' => {
+                in_token = true;
+                in_quotes = !in_quotes;
+            }
+            '\\' => {
+                in_token = true;
+                let mut slash_count = 1usize;
+                while matches!(chars.peek(), Some('\\')) {
+                    chars.next();
+                    slash_count += 1;
+                }
+                if matches!(chars.peek(), Some('"')) {
+                    for _ in 0..(slash_count / 2) {
+                        current.push('\\');
+                    }
+                    if slash_count % 2 == 1 {
+                        chars.next();
+                        current.push('"');
+                    }
+                } else {
+                    for _ in 0..slash_count {
+                        current.push('\\');
+                    }
+                }
+            }
+            _ => {
+                in_token = true;
+                current.push(ch);
+            }
+        }
+    }
+
+    if in_quotes {
+        return None;
+    }
+    if in_token {
+        args.push(current);
+    }
+    Some(args)
 }
 
 fn ensure_supported_program_keys(
@@ -1380,9 +1466,9 @@ mod tests {
         { "C:/Windows/System32/cmd.exe".into() }
     }
 
-    fn test_cmd_with_arg(arg: &str) -> String {
+    fn test_cmd_with_arg(_arg: &str) -> String {
         #[cfg(unix)]
-        { format!("/bin/sleep {}", arg) }
+        { format!("/bin/sleep {}", _arg) }
         #[cfg(windows)]
         { format!("{test_cmd}", test_cmd = test_cmd()) }
     }
@@ -1802,5 +1888,45 @@ mod tests {
         assert!(err.to_string().contains("plain web password is not supported"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn autostart_can_be_disabled() {
+        let base = test_temp_dir("autostart-false");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("mkdir");
+        let file = base.join("app.conf");
+        let cmd = test_cmd_with_arg("5");
+        fs::write(
+            &file,
+            format!("[program:manual]\ncommand={}\nautostart=false\n", cmd),
+        )
+        .expect("write");
+        let (services, warnings) = parse_program_file(&file);
+        assert!(warnings.is_empty(), "warnings: {:?}", warnings);
+        assert_eq!(services.len(), 1);
+        assert!(!services[0].autostart);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_command_and_quoted_directory_preserve_backslashes() {
+        let args = super::split_windows_command_line(
+            r#""C:\Program Files\App\app.exe" --config "D:\My Data\config.yaml""#,
+        )
+        .expect("parse windows cmd");
+        assert_eq!(
+            args,
+            vec![
+                r"C:\Program Files\App\app.exe",
+                "--config",
+                r"D:\My Data\config.yaml",
+            ]
+        );
+        assert_eq!(
+            super::strip_surrounding_quotes(r#" "C:\Program Files\App" "#),
+            r"C:\Program Files\App"
+        );
     }
 }

@@ -112,7 +112,7 @@ pub(super) async fn api_login(
     let web_policy = state.policies.web_security.clone();
     let ua_hash = crate::web_auth_utils::user_agent_hash(&headers);
     let ip_prefix = crate::web_auth_utils::client_ip_prefix(Some(addr.ip()));
-    let limit_key = format!("{}|{}", ip_prefix.clone().unwrap_or_default(), ua_hash);
+    let limit_key = ip_prefix.clone().unwrap_or_else(|| "unknown".to_string());
     let now = crate::web_auth_utils::now_epoch_secs();
     {
         let mut failures = state.login_failures.write().await;

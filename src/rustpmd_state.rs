@@ -33,12 +33,26 @@ pub(super) enum ControlOutcome {
 }
 
 pub(super) struct RunningChild {
+    #[cfg(unix)]
     pub(super) child: Child,
+    #[cfg(windows)]
+    pub(super) process: crate::platform::windows::process::ManagedWindowsProcess,
     #[allow(dead_code)]
     pub(super) pgid: i32,
     pub(super) pid_u32: u32,
-    #[cfg(windows)]
-    pub(super) job_handle: usize,
+}
+
+impl RunningChild {
+    pub(super) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(unix)]
+        {
+            self.child.wait().await
+        }
+        #[cfg(windows)]
+        {
+            self.process.wait().await
+        }
+    }
 }
 
 pub(super) struct StartedService {

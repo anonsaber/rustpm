@@ -27,8 +27,10 @@ use nix::{
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 
+#[cfg(unix)]
+use tokio::process::Child;
 use tokio::{
-    process::{Child, Command},
+    process::Command,
     sync::{broadcast, mpsc, RwLock},
     time::{sleep, timeout, Instant},
 };
@@ -185,7 +187,9 @@ pub async fn run(
     )
     .await?;
     let (control_shutdown_tx, _) = broadcast::channel::<()>(2);
-    let (fatal_tx, mut fatal_rx) = mpsc::channel::<String>(1);
+    let (fatal_tx, mut fatal_rx) = mpsc::channel::<String>(4);
+    let control_fatal_tx = fatal_tx.clone();
+    let web_fatal_tx = fatal_tx.clone();
     let control_state = Arc::clone(&state);
     let control_handles = Arc::clone(&handles);
     let mut control_shutdown_rx = control_shutdown_tx.subscribe();
@@ -202,7 +206,7 @@ pub async fn run(
     let control_task = tokio::spawn(async move {
         #[cfg(windows)]
         let pipe_arg = socket_path_buf.clone();
-        run_control_server(
+        let res = run_control_server(
             #[cfg(unix)]
             listener,
             #[cfg(windows)]
@@ -221,7 +225,11 @@ pub async fn run(
             role,
             &mut control_shutdown_rx,
         )
-        .await
+        .await;
+        if let Err(ref err) = res {
+            let _ = control_fatal_tx.try_send(format!("control server failed: {}", err));
+        }
+        res
     });
 
     let mut dependency_task = None;
@@ -272,9 +280,16 @@ pub async fn run(
         let web_shutdown_rx = control_shutdown_tx.subscribe();
         let addr = SocketAddr::from((web.bind_ip, web.port));
         web_task = Some(tokio::spawn(async move {
-            run_web_server(addr, web_state, web_shutdown_rx).await
+            let res = run_web_server(addr, web_state, web_shutdown_rx).await;
+            if let Err(ref err) = res {
+                let _ = web_fatal_tx.try_send(format!("web server failed: {}", err));
+            }
+            res
         }));
     }
+
+    #[cfg(windows)]
+    crate::platform::windows::service::notify_service_running();
 
     info!(
         services = handles.read().await.len(),

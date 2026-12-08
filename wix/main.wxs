@@ -76,6 +76,11 @@
                         ErrorControl="normal"
                         Arguments='run --config "[ConfigDir]rustpmd.conf"'>
           <ServiceDependency Id="rustpm-privd" />
+          <ServiceConfig FirstFailureActionType="restart"
+                         SecondFailureActionType="restart"
+                         ThirdFailureActionType="restart"
+                         RestartServiceDelayInSeconds="5"
+                         ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl Id="RustpmServiceControl"
                         Name="rustpm"
@@ -96,7 +101,13 @@
                         Start="auto"
                         Account="LocalSystem"
                         ErrorControl="normal"
-                        Arguments='--config "[ConfigDir]rustpmd.conf"' />
+                        Arguments='--config "[ConfigDir]rustpmd.conf"'>
+          <ServiceConfig FirstFailureActionType="restart"
+                         SecondFailureActionType="restart"
+                         ThirdFailureActionType="restart"
+                         RestartServiceDelayInSeconds="5"
+                         ResetPeriodInDays="1" />
+        </ServiceInstall>
         <ServiceControl Id="RustpmPrivdServiceControl"
                         Name="rustpm-privd"
                         Start="install"
@@ -172,32 +183,8 @@
       </Component>
     </ComponentGroup>
 
-    <!-- ====== Uninstall: stop services before ServiceControl runs ======
-         Execute="deferred" runs in the elevated InstallExecuteSequence with
-         SYSTEM privileges (not in the un-elevated UI sequence), so the
-         kill/stop commands actually have permission to terminate the
-         system-level service processes. sc stop with a 3-second timeout
-         attempts a clean stop first; taskkill /F is the fallback for hung
-         processes. Combined, this avoids the "Configuring rustpm" hang
-         during Programs &amp; Features uninstall.
-    -->
-    <CustomAction Id="KillRustpmd"
-                  Directory="INSTALLFOLDER"
-                  ExeCommand="[SystemFolder]cmd.exe /c &quot;[SystemFolder]sc stop rustpm 3000 &amp; [SystemFolder]taskkill.exe /F /IM rustpmd.exe&quot;"
-                  Execute="deferred"
-                  Impersonate="no"
-                  Return="ignore" />
-    <CustomAction Id="KillRustpmPrivd"
-                  Directory="INSTALLFOLDER"
-                  ExeCommand="[SystemFolder]cmd.exe /c &quot;[SystemFolder]sc stop rustpm-privd 3000 &amp; [SystemFolder]taskkill.exe /F /IM rustpm-privd.exe&quot;"
-                  Execute="deferred"
-                  Impersonate="no"
-                  Return="ignore" />
-
-    <InstallExecuteSequence>
-      <Custom Action="KillRustpmd" Before="StopServices" />
-      <Custom Action="KillRustpmPrivd" Before="StopServices" />
-    </InstallExecuteSequence>
+    <!-- Service stop and removal are handled cleanly by SCM via ServiceControl (Wait="yes").
+         Global taskkill /IM is intentionally omitted to avoid killing unrelated instances. -->
 
   </Package>
 </Wix>

@@ -103,6 +103,7 @@ async fn manage_service_actor(
         .await
 }
 
+#[cfg(unix)]
 async fn spawn_service(svc: &ServiceConfig) -> Result<StartedService> {
     let mut cmd = Command::new(&svc.command);
     cmd.args(&svc.args).stdin(Stdio::null());
@@ -110,32 +111,28 @@ async fn spawn_service(svc: &ServiceConfig) -> Result<StartedService> {
     if let Some(dir) = &svc.working_dir {
         cmd.current_dir(dir);
     }
-    #[cfg(unix)]
     let run_identity = resolve_run_identity(svc)?;
 
-    #[cfg(unix)]
-    {
-        let maybe_identity = run_identity;
-        // SAFETY: pre_exec runs in child process before exec; closure only performs process attribute setup.
-        unsafe {
-            cmd.pre_exec(move || {
-                setpgid(Pid::from_raw(0), Pid::from_raw(0))
+    let maybe_identity = run_identity;
+    // SAFETY: pre_exec runs in child process before exec; closure only performs process attribute setup.
+    unsafe {
+        cmd.pre_exec(move || {
+            setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            if let Some(identity) = &maybe_identity {
+                setgid(identity.gid)
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
-                if let Some(identity) = &maybe_identity {
-                    setgid(identity.gid)
-                        .map_err(|e| std::io::Error::other(e.to_string()))?;
-                    let base_group = i32::try_from(identity.gid.as_raw())
-                        .map_err(|_| std::io::Error::other("gid out of range for initgroups"))?;
-                    let rc = nix::libc::initgroups(identity.username.as_ptr(), base_group);
-                    if rc != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    setuid(identity.uid)
-                        .map_err(|e| std::io::Error::other(e.to_string()))?;
+                let base_group = i32::try_from(identity.gid.as_raw())
+                    .map_err(|_| std::io::Error::other("gid out of range for initgroups"))?;
+                let rc = nix::libc::initgroups(identity.username.as_ptr(), base_group);
+                if rc != 0 {
+                    return Err(std::io::Error::last_os_error());
                 }
-                Ok(())
-            });
-        }
+                setuid(identity.uid)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+            }
+            Ok(())
+        });
     }
 
     let child = cmd
@@ -146,34 +143,40 @@ async fn spawn_service(svc: &ServiceConfig) -> Result<StartedService> {
         .ok_or_else(|| anyhow!("service {} started without pid", svc.name))?;
     let pgid = i32::try_from(pid_u32).with_context(|| format!("pid overflow for {}", svc.name))?;
 
-    #[cfg(windows)]
-    let job_handle = {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
-        use windows::Win32::System::Threading::OpenProcess;
-        use windows::Win32::System::Threading::PROCESS_CREATE_PROCESS;
-
-        unsafe {
-            match CreateJobObjectW(None, None) {
-                Ok(job) => {
-                    if let Ok(proc_handle) = OpenProcess(PROCESS_CREATE_PROCESS, false, pid_u32) {
-                        AssignProcessToJobObject(job, proc_handle).ok();
-                        let _ = CloseHandle(proc_handle);
-                    }
-                    job.0 as usize
-                }
-                Err(_) => 0,
-            }
-        }
-    };
-
     Ok(StartedService {
         child: RunningChild {
             child,
             pgid,
             pid_u32,
-            #[cfg(windows)]
-            job_handle,
+        },
+        log_bindings,
+    })
+}
+
+#[cfg(windows)]
+async fn spawn_service(svc: &ServiceConfig) -> Result<StartedService> {
+    let (stdout_file, stderr_file, log_bindings) =
+        rustpmd_service_logs::open_stdio_files_for_service(svc)?;
+    let env = HashMap::new();
+    let process = crate::platform::windows::process::ManagedWindowsProcess::spawn(
+        &svc.name,
+        &svc.command,
+        &svc.args,
+        svc.working_dir.as_ref(),
+        &env,
+        stdout_file.as_ref(),
+        stderr_file.as_ref(),
+        svc.privilege.clone(),
+        svc.user.as_deref(),
+    )?;
+    let pid_u32 = process.pid;
+    let pgid = i32::try_from(pid_u32).unwrap_or(0);
+
+    Ok(StartedService {
+        child: RunningChild {
+            process,
+            pgid,
+            pid_u32,
         },
         log_bindings,
     })
@@ -211,6 +214,7 @@ fn resolve_run_identity(svc: &ServiceConfig) -> Result<Option<RunIdentity>> {
     }))
 }
 
+#[cfg(unix)]
 fn apply_stdio(svc: &ServiceConfig, cmd: &mut Command) -> Result<ServiceLogBindings> {
     rustpmd_service_logs::apply_stdio_for_service(svc, cmd)
 }

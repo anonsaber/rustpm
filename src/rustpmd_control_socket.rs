@@ -68,10 +68,16 @@ pub(super) async fn run_control_server(
     role: DaemonRole,
     shutdown_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
+    let mut active_conns = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = shutdown_rx.recv() => {
-                return Ok(());
+                break;
+            }
+            Some(res) = active_conns.join_next(), if !active_conns.is_empty() => {
+                if let Err(err) = res {
+                    warn!(error = %err, "control connection task panicked");
+                }
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted.context("failed to accept control connection")?;
@@ -89,7 +95,7 @@ pub(super) async fn run_control_server(
                     contract: contract.clone(),
                     role,
                 };
-                tokio::spawn(async move {
+                active_conns.spawn(async move {
                     if let Err(err) = handle_control_connection(stream, runtime).await {
                         warn!(error = %err, "control request failed");
                     }
@@ -97,12 +103,76 @@ pub(super) async fn run_control_server(
             }
         }
     }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while active_conns.join_next().await.is_some() {}
+    })
+    .await;
+    Ok(())
 }
 
 #[cfg(unix)]
 async fn handle_control_connection(stream: UnixStream, runtime: ControlRuntime) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     process_control_message(reader, writer, runtime).await
+}
+
+#[cfg(windows)]
+fn create_secure_named_pipe(
+    pipe_name: &str,
+    first_instance: bool,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use std::ffi::c_void;
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::{LocalFree, HLOCAL},
+            Security::{
+                Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+                PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+            },
+        },
+    };
+
+    // Grant full access ONLY to LocalSystem (SY) and Built-in Administrators (BA).
+    let sddl: Vec<u16> = "D:(A;;GA;;;SY)(A;;GA;;;BA)"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .map_err(|e| std::io::Error::other(format!("SDDL parse failed: {}", e)))?;
+    }
+
+    struct SdGuard(PSECURITY_DESCRIPTOR);
+    impl Drop for SdGuard {
+        fn drop(&mut self) {
+            if !self.0 .0.is_null() {
+                unsafe {
+                    let _ = LocalFree(HLOCAL(self.0 .0));
+                }
+            }
+        }
+    }
+    let _sd_guard = SdGuard(sd);
+
+    let mut sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: false.into(),
+    };
+
+    let mut opts = ServerOptions::new();
+    opts.first_pipe_instance(first_instance);
+    unsafe {
+        opts.create_with_security_attributes_raw(pipe_name, &mut sa as *mut _ as *mut c_void)
+    }
 }
 
 #[cfg(windows)]
@@ -122,24 +192,42 @@ pub(super) async fn run_control_server(
     role: DaemonRole,
     shutdown_rx: &mut broadcast::Receiver<()>,
 ) -> Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
     let pipe_name = pipe_path.to_str()
         .ok_or_else(|| anyhow!("invalid named pipe path: {}", pipe_path.display()))?;
 
+    let mut active_conns = tokio::task::JoinSet::new();
+    let mut first_instance = true;
+
     loop {
-        let server = match ServerOptions::new().create(pipe_name) {
-            Ok(s) => s,
+        let server = match create_secure_named_pipe(pipe_name, first_instance) {
+            Ok(s) => {
+                first_instance = false;
+                s
+            }
             Err(e) => {
-                warn!(error = %e, "failed to create named pipe, retrying in 1s");
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                continue;
+                if first_instance {
+                    return Err(anyhow!(
+                        "failed to bind first named pipe instance {}: {}",
+                        pipe_name,
+                        e
+                    ));
+                }
+                warn!(error = %e, "failed to create named pipe instance, retrying in 1s");
+                tokio::select! {
+                    _ = shutdown_rx.recv() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                }
             }
         };
 
         tokio::select! {
             _ = shutdown_rx.recv() => {
-                return Ok(());
+                break;
+            }
+            Some(res) = active_conns.join_next(), if !active_conns.is_empty() => {
+                if let Err(err) = res {
+                    warn!(error = %err, "control connection task panicked");
+                }
             }
             result = server.connect() => {
                 match result {
@@ -158,7 +246,7 @@ pub(super) async fn run_control_server(
                             contract: contract.clone(),
                             role,
                         };
-                        tokio::spawn(async move {
+                        active_conns.spawn(async move {
                             if let Err(err) = handle_control_connection(server, runtime).await {
                                 warn!(error = %err, "control request failed");
                             }
@@ -171,6 +259,12 @@ pub(super) async fn run_control_server(
             }
         }
     }
+
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while active_conns.join_next().await.is_some() {}
+    })
+    .await;
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -196,9 +290,9 @@ where
     let reader = BufReader::new(reader);
     let mut limited_reader = AsyncReadExt::take(reader, (crate::ipc::MAX_CONTROL_MESSAGE_BYTES + 1) as u64);
     let mut buf = String::new();
-    limited_reader
-        .read_line(&mut buf)
+    tokio::time::timeout(Duration::from_secs(5), limited_reader.read_line(&mut buf))
         .await
+        .map_err(|_| anyhow!("control request read timed out"))?
         .context("failed to read control request")?;
     if buf.len() > crate::ipc::MAX_CONTROL_MESSAGE_BYTES {
         return Err(anyhow!(
@@ -213,10 +307,15 @@ where
     let req: ControlRequest = serde_json::from_str(buf.trim()).context("invalid control request json")?;
     let resp = process_request(req, &runtime).await;
     let payload = serde_json::to_string(&resp).context("failed to encode response")?;
-    writer
-        .write_all(payload.as_bytes())
-        .await
-        .context("failed to write response")?;
-    writer.write_all(b"\n").await.context("failed to write newline")?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        writer
+            .write_all(payload.as_bytes())
+            .await
+            .context("failed to write response")?;
+        writer.write_all(b"\n").await.context("failed to write newline")?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow!("control response write timed out"))??;
     Ok(())
 }
