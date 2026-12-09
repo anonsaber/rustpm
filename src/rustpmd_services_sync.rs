@@ -23,7 +23,7 @@ pub(super) async fn sync_services_from_config_impl(
     let mut summary = RescanSummary::default();
     let mut desired_managed = HashSet::new();
     for entry in entries {
-        let mut svc = entry.service;
+        let svc = entry.service;
         match role {
             DaemonRole::Primary => {
                 if svc.privilege == PrivilegeMode::Elevated {
@@ -175,7 +175,7 @@ pub(super) async fn reload_single_service_from_file_impl(
     };
 
     let mut managed_services = Vec::new();
-    for mut entry in parsed_entries {
+    for entry in parsed_entries {
         match role {
             DaemonRole::Primary => {
                 if entry.service.privilege == PrivilegeMode::Elevated {
