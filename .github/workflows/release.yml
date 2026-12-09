@@ -99,5 +99,5 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" release-assets/* \
             --title "${GITHUB_REF_NAME}" \
-            --generate-release-notes \
+            --generate-notes \
             --verify-tag
