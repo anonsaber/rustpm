@@ -10,7 +10,7 @@ BUILD_SCRIPT="$ROOT_DIR/scripts/cargo-local.sh"
 if [ -z "${VERSION:-}" ]; then
   VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 fi
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 ID="club.motofans.rustpm"
 PKG_PATH="$OUT_DIR/rustpm-${VERSION}-unsigned.pkg"
 

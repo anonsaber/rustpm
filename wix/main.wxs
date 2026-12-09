@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <?ifndef Version?>
-    <?define Version="0.2.0"?>
+    <?define Version="0.2.1"?>
   <?endif?>
 
   <!-- ============================================================
@@ -14,10 +14,10 @@
 
        Double-click the .msi to install (UAC elevation prompt).
        Or command-line:
-         msiexec /i rustpm-0.2.0-x64.msi                    (GUI)
-         msiexec /i rustpm-0.2.0-x64.msi /quiet /norestart   (silent)
-         msiexec /x rustpm-0.2.0-x64.msi                     (uninstall)
-         msiexec /i rustpm-0.2.0-x64.msi /f                 (repair)
+         msiexec /i rustpm-0.2.1-x64.msi                    (GUI)
+         msiexec /i rustpm-0.2.1-x64.msi /quiet /norestart   (silent)
+         msiexec /x rustpm-0.2.1-x64.msi                     (uninstall)
+         msiexec /i rustpm-0.2.1-x64.msi /f                 (repair)
   ============================================================ -->
 
   <Package Name="rustpm"

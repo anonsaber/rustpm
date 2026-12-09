@@ -41,7 +41,7 @@ chmod +x scripts/build_pkg.sh packaging/postinstall
 ```
 
 Generated package:
-- `dist/rustpm-0.2.0-unsigned.pkg`
+- `dist/rustpm-0.2.1-unsigned.pkg`
 
 Option B: install a prebuilt pkg
 
@@ -50,7 +50,7 @@ If you already have a prebuilt pkg (from CI/artifacts or from another machine), 
 Install:
 
 ```bash
-sudo installer -pkg dist/rustpm-0.2.0-unsigned.pkg -target /
+sudo installer -pkg dist/rustpm-0.2.1-unsigned.pkg -target /
 ```
 
 Installer defaults:
@@ -75,17 +75,17 @@ Install from MSI (recommended):
 # Build MSI (requires WiX Toolset)
 .\scripts\build_msi.ps1
 
-# Double-click dist\rustpm-0.2.0-x64.msi to install
+# Double-click dist\rustpm-0.2.1-x64.msi to install
 # Windows will show UAC elevation prompt automatically.
 
 # Or command-line (must run from elevated/admin PowerShell):
-msiexec /i dist\rustpm-0.2.0-x64.msi
+msiexec /i dist\rustpm-0.2.1-x64.msi
 
 # Silent install (must run from elevated/admin PowerShell):
-msiexec /i dist\rustpm-0.2.0-x64.msi /quiet
+msiexec /i dist\rustpm-0.2.1-x64.msi /quiet
 
 # Uninstall:
-msiexec /x dist\rustpm-0.2.0-x64.msi
+msiexec /x dist\rustpm-0.2.1-x64.msi
 ```
 
 Build from source (with manual service registration):

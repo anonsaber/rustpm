@@ -43,7 +43,7 @@ chmod +x scripts/build_pkg.sh packaging/postinstall
 ```
 
 产物：
-- `dist/rustpm-0.2.0-unsigned.pkg`
+- `dist/rustpm-0.2.1-unsigned.pkg`
 
 方案 B：安装预构建 pkg
 
@@ -52,7 +52,7 @@ chmod +x scripts/build_pkg.sh packaging/postinstall
 安装命令：
 
 ```bash
-sudo installer -pkg dist/rustpm-0.2.0-unsigned.pkg -target /
+sudo installer -pkg dist/rustpm-0.2.1-unsigned.pkg -target /
 ```
 
 安装默认行为：
@@ -77,17 +77,17 @@ MSI 安装（推荐）：
 # 构建 MSI（需要 WiX Toolset）
 .\scripts\build_msi.ps1
 
-# 双击 dist\rustpm-0.2.0-x64.msi 即可安装
+# 双击 dist\rustpm-0.2.1-x64.msi 即可安装
 # Windows 会自动弹出 UAC 提权窗口。
 
 # 或命令行（必须在管理员 PowerShell 中运行）：
-msiexec /i dist\rustpm-0.2.0-x64.msi
+msiexec /i dist\rustpm-0.2.1-x64.msi
 
 # 静默安装（必须在管理员 PowerShell 中运行）：
-msiexec /i dist\rustpm-0.2.0-x64.msi /quiet
+msiexec /i dist\rustpm-0.2.1-x64.msi /quiet
 
 # 卸载：
-msiexec /x dist\rustpm-0.2.0-x64.msi
+msiexec /x dist\rustpm-0.2.1-x64.msi
 ```
 
 从源码构建（手动注册服务）：

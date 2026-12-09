@@ -24,7 +24,7 @@ $RepoRoot = Resolve-Path (Split-Path -Parent $PSScriptRoot)
 
 # ---- Version ----
 $version = (Get-Content "$RepoRoot\Cargo.toml" | Select-String '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
-if (-not $version) { $version = "0.2.0" }
+if (-not $version) { $version = "0.2.1" }
 Write-Host "Version: $version"
 
 # ---- Build Rust binaries ----
